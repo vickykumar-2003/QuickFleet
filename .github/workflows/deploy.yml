@@ -1,0 +1,39 @@
+name: QuickFleet CI/CD
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Use Node.js
+      uses: actions/setup-node@v3
+      with:
+        node-version: '18.x'
+        
+    - name: Install Client Dependencies
+      run: cd client && npm install
+      
+    - name: Build Client
+      run: cd client && npm run build
+      
+    - name: Install Server Dependencies
+      run: cd server && npm install
+      
+    - name: Optional Backend Tests
+      run: echo "Write your backend tests here"
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Deploying instruction
+        run: echo "Execute your AWS CodeDeploy or Elastic Beanstalk commands here."

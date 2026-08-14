@@ -1,0 +1,32 @@
+const fs = require('fs');
+const path = require('path');
+
+const srcDir = path.join(__dirname, 'src');
+
+const files = {
+    '.env': `PORT=5000\nMONGO_URI=mongodb://127.0.0.1:27017/quickfleet\nJWT_SECRET=supersecretkey_change_me_in_production\n`,
+
+    'src/config/db.js': `import mongoose from 'mongoose';\n\nexport const connectDB = async () => {\n  try {\n    await mongoose.connect(process.env.MONGO_URI);\n    console.log('MongoDB Connected');\n  } catch (error) {\n    console.error('MongoDB Connection Error:', error);\n    process.exit(1);\n  }\n};\n`,
+
+    'src/models/User.js': `import mongoose from 'mongoose';\nimport bcrypt from 'bcryptjs';\n\nconst userSchema = new mongoose.Schema({\n  name: { type: String, required: true },\n  email: { type: String, required: true, unique: true },\n  phone: { type: String, required: true },\n  password: { type: String, required: true, select: false },\n  role: { type: String, enum: ['customer', 'driver', 'admin'], default: 'customer' },\n  isActive: { type: Boolean, default: true },\n}, { timestamps: true });\n\nuserSchema.pre('save', async function(next) {\n  if (!this.isModified('password')) return next();\n  this.password = await bcrypt.hash(this.password, 10);\n  next();\n});\n\nuserSchema.methods.comparePassword = async function(candidatePassword) {\n  return await bcrypt.compare(candidatePassword, this.password);\n};\n\nexport default mongoose.model('User', userSchema);\n`,
+
+    'src/middlewares/authMiddleware.js': `import jwt from 'jsonwebtoken';\nimport User from '../models/User.js';\n\nexport const protectRoute = async (req, res, next) => {\n  try {\n    let token;\n    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {\n      token = req.headers.authorization.split(' ')[1];\n    }\n    \n    if (!token) return res.status(401).json({ success: false, message: 'Not authorized, no token' });\n\n    const decoded = jwt.verify(token, process.env.JWT_SECRET);\n    req.user = await User.findById(decoded.id);\n    \n    if (!req.user) return res.status(401).json({ success: false, message: 'User not found' });\n    if (!req.user.isActive) return res.status(403).json({ success: false, message: 'Account deactivated' });\n\n    next();\n  } catch (error) {\n    res.status(401).json({ success: false, message: 'Not authorized, token failed' });\n  }\n};\n\nexport const restrictTo = (...roles) => {\n  return (req, res, next) => {\n    if (!roles.includes(req.user.role)) {\n      return res.status(403).json({ success: false, message: 'You do not have permission' });\n    }\n    next();\n  };\n};\n`,
+
+    'src/controllers/authController.js': `import User from '../models/User.js';\nimport jwt from 'jsonwebtoken';\n\nconst generateToken = (id) => {\n  return jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: '30d' });\n};\n\nexport const register = async (req, res) => {\n  try {\n    const { name, email, phone, password, role } = req.body;\n    const userExists = await User.findOne({ email });\n    if (userExists) return res.status(400).json({ success: false, message: 'Email already exists' });\n\n    const user = await User.create({ name, email, phone, password, role });\n    const token = generateToken(user._id);\n    \n    res.status(201).json({\n      success: true, \n      message: 'Registration successful',\n      data: {\n        _id: user._id, name: user.name, email: user.email, role: user.role, token\n      }\n    });\n  } catch (error) {\n    res.status(500).json({ success: false, message: error.message });\n  }\n};\n\nexport const login = async (req, res) => {\n  try {\n    const { email, password } = req.body;\n    if (!email || !password) return res.status(400).json({ success: false, message: 'Provide email and password' });\n\n    const user = await User.findOne({ email }).select('+password');\n    if (!user || !(await user.comparePassword(password))) {\n      return res.status(401).json({ success: false, message: 'Invalid credentials' });\n    }\n    if (!user.isActive) return res.status(403).json({ success: false, message: 'Account deactivated' });\n\n    const token = generateToken(user._id);\n    res.status(200).json({\n      success: true,\n      data: {\n        _id: user._id, name: user.name, email: user.email, role: user.role, token\n      }\n    });\n  } catch (error) {\n    res.status(500).json({ success: false, message: error.message });\n  }\n};\n\nexport const getMe = async (req, res) => {\n  res.status(200).json({\n    success: true,\n    data: req.user\n  });\n};\n`,
+
+    'src/routes/authRoutes.js': `import express from 'express';\nimport { register, login, getMe } from '../controllers/authController.js';\nimport { protectRoute } from '../middlewares/authMiddleware.js';\n\nconst router = express.Router();\n\nrouter.post('/register', register);\nrouter.post('/login', login);\nrouter.get('/me', protectRoute, getMe);\n\nexport default router;\n`,
+
+    'src/app.js': `import express from 'express';\nimport cors from 'cors';\nimport authRoutes from './routes/authRoutes.js';\n\nconst app = express();\n\napp.use(cors());\napp.use(express.json());\n\n// API Routes\napp.use('/api/auth', authRoutes);\n\n// Global error handler\napp.use((err, req, res, next) => {\n  res.status(err.status || 500).json({\n    success: false,\n    message: err.message || 'Server Error'\n  });\n});\n\nexport default app;\n`,
+
+    'src/server.js': `import dotenv from 'dotenv';\ndotenv.config();\nimport app from './app.js';\nimport { connectDB } from './config/db.js';\nimport { createServer } from 'http';\nimport { Server } from 'socket.io';\n\n// Connect DB\nconnectDB();\n\nconst httpServer = createServer(app);\nexport const io = new Server(httpServer, {\n  cors: {\n    origin: '*',\n    methods: ['GET', 'POST']\n  }\n});\n\nio.on('connection', (socket) => {\n  console.log('Socket Connected:', socket.id);\n  socket.on('disconnect', () => {\n    console.log('Socket Disconnected:', socket.id);\n  });\n});\n\nconst PORT = process.env.PORT || 5000;\nhttpServer.listen(PORT, () => {\n  console.log(\`Server running on port \${PORT}\`);\n});\n`
+};
+
+for (const [relativePath, content] of Object.entries(files)) {
+    const absolutePath = path.join(__dirname, relativePath);
+    const dir = path.dirname(absolutePath);
+    if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(absolutePath, content, 'utf8');
+}
+console.log('Server generated');
